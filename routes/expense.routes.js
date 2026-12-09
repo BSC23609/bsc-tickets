@@ -544,6 +544,30 @@ router.get('/', async (req, res) => {
   res.json(rows.map(r => ({ ...r, period_label: r.period ? monthLabel(r.period) : '' })));
 });
 
+// ---------------- admin trace: why is an approved claim not showing? ----------------
+// GET /api/expense/trace?emp=BSC/167  (admin only) — dumps the raw state of a person's
+// claims so we can see status / standalone / paid / month-bucket / duplicate-employee issues.
+router.get('/trace', async (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Admin only' });
+  const emp = String(req.query.emp || '').trim();
+  if (!emp) return res.status(400).json({ error: 'Pass ?emp=BSC/167' });
+  const employees = (await q(`SELECT id, name, emp_no, active FROM employees WHERE emp_no=$1 ORDER BY id`, [emp])).rows;
+  const subs = (await q(
+    `SELECT s.id, s.ref_no, s.form_type, s.status, s.period,
+            COALESCE(s.standalone,false) AS standalone,
+            (s.settled_offline_at IS NOT NULL) AS settled_offline,
+            s.paid_at, s.final_at, s.submitted_at, s.total_amount,
+            s.employee_id, e.emp_no, e.name AS emp_name,
+            COALESCE(s.period, to_char(s.submitted_at,'YYYY-MM'), to_char(s.created_at,'YYYY-MM')) AS month_bucket
+     FROM expense_submissions s JOIN employees e ON e.id=s.employee_id
+     WHERE e.emp_no=$1 ORDER BY s.id DESC LIMIT 100`, [emp])).rows;
+  const trips = (await q(
+    `SELECT id, period, status, claim_ref, amount FROM conveyance_trips
+     WHERE employee_id IN (SELECT id FROM employees WHERE emp_no=$1)
+       AND status='approved' AND claim_ref IS NULL ORDER BY id DESC LIMIT 100`, [emp])).rows;
+  res.json({ emp, employee_rows: employees, submissions: subs, approved_unclaimed_trips: trips });
+});
+
 // ---------------- HR queue (stage 1) ----------------
 router.get('/approvals', async (req, res) => {
   if (!(await isHrApprover(req.user))) return res.status(403).json({ error: 'HR only' });
