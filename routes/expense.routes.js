@@ -1029,6 +1029,66 @@ async function claimPdfById(id) {
   if (!full) return null;
   return pdfFor(full, 'approved', full.final_by_name || 'Management', full.final_at);
 }
+// ========================= Monthly auto-submit (cron) =========================
+// Push every ready, manager-approved claim into the HR chain so nothing is left un-submitted.
+//  • Conveyance: approved, un-claimed trips, grouped per closed cycle (the still-open cycle is
+//    left alone). Pending (not-yet-approved) trips are skipped and roll to next time.
+//  • Outstation / Misc: any draft or returned claim that has at least one line entered.
+// Idempotent — once a claim is in the chain it is no longer 'draft', so re-runs skip it.
+// dry=true computes the same summary without writing anything (preview).
+async function autoSubmitConveyance(summary, dry) {
+  const groups = (await q(`SELECT DISTINCT employee_id, period FROM conveyance_trips
+     WHERE status='approved' AND claim_ref IS NULL`)).rows;
+  for (const g of groups) {
+    if (!canSubmit(g.period)) continue;                    // skip the cycle still open
+    try {
+      const trips = (await q(`SELECT ${TRIP_COLS} FROM conveyance_trips
+        WHERE employee_id=$1 AND period=$2 AND status='approved' AND claim_ref IS NULL
+        ORDER BY trip_date, id`, [g.employee_id, g.period])).rows;
+      if (!trips.length) continue;
+      const total = +trips.reduce((s, t) => s + Number(t.amount || 0), 0).toFixed(2);
+      if (dry) { summary.conveyance.push({ ref: '(new)', employee_id: g.employee_id, period: g.period, trips: trips.length, total }); continue; }
+      let row = (await q(`SELECT * FROM expense_submissions WHERE employee_id=$1 AND form_type='conveyance' AND period=$2 AND status IN ('draft','returned') ORDER BY id DESC LIMIT 1`, [g.employee_id, g.period])).rows[0];
+      if (!row) { const ref = await refNo('CNV');
+        row = (await q(`INSERT INTO expense_submissions(ref_no,employee_id,form_type,period,payload,status)
+          VALUES($1,$2,'conveyance',$3,$4,'draft') RETURNING *`, [ref, g.employee_id, g.period, JSON.stringify({ entries: [] })])).rows[0]; }
+      const entries = trips.map(t => ({ date: t.trip_date, from: t.from_loc || '', to: t.to_loc || '', purpose: t.purpose || '',
+        vehicle: t.vehicle, vehicle_label: t.vehicle === 'car' ? 'Car' : 'Bike', km: Number(t.km), rate: Number(t.rate),
+        amount: Number(t.amount), logged_at: t.logged_at, mgr_status: t.status, approver: t.approver_name || '' }));
+      await q(`UPDATE expense_submissions SET payload=$2, total_amount=$3, standalone=FALSE, updated_at=now() WHERE id=$1`,
+        [row.id, JSON.stringify({ entries }), total]);
+      await q(`UPDATE conveyance_trips SET claim_ref=$3, updated_at=now() WHERE employee_id=$1 AND id = ANY($2)`,
+        [g.employee_id, trips.map(t => t.id), row.ref_no]);
+      await enterChain(row.id);
+      summary.conveyance.push({ ref: row.ref_no, employee_id: g.employee_id, period: g.period, trips: trips.length, total });
+    } catch (e) { summary.errors.push(`conveyance emp ${g.employee_id} ${g.period}: ${e.message}`); }
+  }
+}
+async function autoSubmitDrafts(formType, summary, dry) {
+  const rows = (await q(`SELECT * FROM expense_submissions WHERE form_type=$1 AND status IN ('draft','returned')`, [formType])).rows;
+  for (const row of rows) {
+    try {
+      const p = row.payload || {};
+      const lines = formType === 'misc' ? ((p.items) || []).length
+        : ((p.trips) || []).reduce((s, t) => s + ((t.items || []).length), 0);
+      if (!lines) continue;                                             // nothing entered — leave it
+      if (formType === 'outstation' && !canSubmit(row.period)) continue; // outstation is cycle-gated
+      if (dry) { summary[formType].push({ ref: row.ref_no, employee_id: row.employee_id, total: Number(row.total_amount || 0) }); continue; }
+      if (!row.pdf_token) await q(`UPDATE expense_submissions SET pdf_token=$2 WHERE id=$1`, [row.id, crypto.randomBytes(12).toString('hex')]);
+      await q(`UPDATE expense_submissions SET standalone=FALSE WHERE id=$1`, [row.id]);
+      await enterChain(row.id);
+      summary[formType].push({ ref: row.ref_no, employee_id: row.employee_id, total: Number(row.total_amount || 0) });
+    } catch (e) { summary.errors.push(`${formType} #${row.id}: ${e.message}`); }
+  }
+}
+async function autoSubmitAll(dry) {
+  const summary = { at: new Date().toISOString(), dry: !!dry, conveyance: [], outstation: [], misc: [], errors: [] };
+  await autoSubmitConveyance(summary, dry);
+  await autoSubmitDrafts('outstation', summary, dry);
+  await autoSubmitDrafts('misc', summary, dry);
+  return summary;
+}
+
 module.exports = router;
 module.exports.nudgeManagers = nudgeManagers;
-module.exports._internal = { conveyancePdf, outstationPdf, miscPdf, loadRow, claimPdfById, loadTripByToken, applyTripApprove, applyTripReject, nudgeManagers };
+module.exports._internal = { conveyancePdf, outstationPdf, miscPdf, loadRow, claimPdfById, loadTripByToken, applyTripApprove, applyTripReject, nudgeManagers, autoSubmitAll };

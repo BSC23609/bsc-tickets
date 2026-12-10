@@ -641,6 +641,21 @@ app.all('/api/cron/hr-monthly-ot', async (req, res) => {
   } catch (e) { console.error('[hr-monthly-ot]', e); res.status(500).json({ error: e.message }); }
 });
 
+// Monthly auto-submit: push every ready, manager-approved expense claim (conveyance / outstation /
+// misc) into the HR chain so nothing is left un-submitted. Schedule on the 28th 23:59 IST.
+// ?dry=1 previews what WOULD be submitted without changing anything.
+app.all('/api/cron/expense-autosubmit', async (req, res) => {
+  const secret = process.env.CRON_SECRET;
+  const provided = (req.headers.authorization || '').replace('Bearer ', '') || req.query.key;
+  if (secret && provided !== secret) return res.status(401).json({ error: 'unauthorized' });
+  const dry = req.query.dry === '1' || req.query.dry === 'true';
+  if (!dry) recordCron('expense-autosubmit');
+  try {
+    const r = await require('../routes/expense.routes')._internal.autoSubmitAll(dry);
+    res.json({ ok: true, dry, conveyance: r.conveyance.length, outstation: r.outstation.length, misc: r.misc.length, errors: r.errors.length, detail: r });
+  } catch (e) { console.error('[expense-autosubmit]', e); res.status(500).json({ error: e.message }); }
+});
+
 // One-off OT/Shearing correction on an already-approved month (management fix), applied
 // server-side. Fired by a GitHub Action (workflow_dispatch). Body: {company, month, ops:[...]}.
 // Protected by CRON_SECRET. With empty ops it just returns the current name lists (dry run).
