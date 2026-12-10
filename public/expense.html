@@ -126,7 +126,7 @@
           <div class="amt" id="cv_total">₹0</div>
         </div>
         <div class="flex gap-2">
-          <button onclick="clickBusy(this,'Submitting…',submitConveyance)" id="cv_submit" class="btn text-sm">Submit new trips for approval</button>
+          <button onclick="clickBusy(this,'Submitting…',submitConveyance)" id="cv_submit" class="btn text-sm">Submit this month's trips for HR approval</button>
         </div>
       </div>
     </section>
@@ -378,6 +378,9 @@
       else if(!cv.can_submit && openTrips.length>0){ lockBox.classList.remove('hidden'); const [y,m]=period.split('-').map(Number);
         const next=new Date(y,m-1,26).toLocaleDateString('en-IN',{day:'numeric',month:'long'});
         lockBox.textContent=`Keep adding trips through the month. The Submit button opens on ${next}.`; }
+      else if(cv.can_submit && openTrips.length>0){ lockBox.classList.remove('hidden');
+        const amt=openTrips.reduce((s,t)=>s+Number(t.amount||0),0);
+        lockBox.innerHTML=`<span style="color:#b45309;font-weight:700">⚠ ${openTrips.length} approved trip${openTrips.length===1?'':'s'} (${fmtMoney(amt)}) not yet submitted.</span> These will <b>not</b> be sent to HR or paid until you tap <b>“Submit this month's trips for HR approval”</b> below.`; }
       else lockBox.classList.add('hidden');
       cvRenderClaims();
       cvRenderTrips();
