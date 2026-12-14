@@ -47,7 +47,31 @@ async function resolveRoute(category_id, trade_id, location_id) {
       }
     }
   }
-  return { l1, l2: c.l2_emp_id || null, l3: c.l3_emp_id || null, category_name: c.name, has_trades: c.has_trades, location_required: locationRequired };
+  const base = { l1, l2: c.l2_emp_id || null, l3: c.l3_emp_id || null, category_name: c.name, has_trades: c.has_trades, location_required: locationRequired };
+  const cm = await coverMap();
+  return applyCover(base, cm.byId);
+}
+
+// Temporary handler coverage: a ticket that would land on an "away" person is routed to their
+// cover instead, until an admin clears it. Stored in app_settings.ticket_handler_cover as a JSON
+// map { "<away emp_no>": "<cover emp_no>" } and applied to l1/l2/l3 by resolveRoute.
+async function coverMap() {
+  try {
+    const r = (await q(`SELECT value FROM app_settings WHERE key='ticket_handler_cover'`)).rows[0];
+    const m = r && r.value ? JSON.parse(r.value) : {};
+    const nos = [...new Set([...Object.keys(m), ...Object.values(m)])];
+    if (!nos.length) return { byId: {}, raw: m };
+    const emps = (await q(`SELECT id, emp_no FROM employees WHERE emp_no = ANY($1)`, [nos])).rows;
+    const idOf = {}; for (const e of emps) idOf[e.emp_no] = e.id;
+    const byId = {};
+    for (const [away, cover] of Object.entries(m)) if (idOf[away] && idOf[cover]) byId[idOf[away]] = idOf[cover];
+    return { byId, raw: m };
+  } catch (e) { console.error('[coverMap]', e.message); return { byId: {}, raw: {} }; }
+}
+function applyCover(route, byId) {
+  if (!byId || !Object.keys(byId).length) return route;
+  const sub = (x) => (x && byId[x]) ? byId[x] : x;
+  return { ...route, l1: sub(route.l1), l2: sub(route.l2), l3: sub(route.l3) };
 }
 
 async function empById(id) {
@@ -170,6 +194,30 @@ router.post('/', async (req, res) => {
     }
     await excel.syncLogToOneDrive();
   })());
+});
+
+// ---- admin: temporary handler coverage (who covers whose incoming tickets) ----
+//   GET /api/tickets/cover                        → current coverage
+//   GET /api/tickets/cover?set=BSC/120:BSC/006    → send BSC/120's incoming tickets to BSC/006
+//   GET /api/tickets/cover?clear=BSC/120          → stop covering BSC/120
+router.get('/cover', async (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Admin only' });
+  let m = {};
+  try { const r = (await q(`SELECT value FROM app_settings WHERE key='ticket_handler_cover'`)).rows[0]; if (r && r.value) m = JSON.parse(r.value); } catch {}
+  const set = String(req.query.set || '').trim();
+  const clr = String(req.query.clear || '').trim();
+  if (set) {
+    const [away, cover] = set.split(':').map(s => (s || '').trim());
+    if (!away || !cover) return res.status(400).json({ error: 'Use ?set=AWAY_EMPNO:COVER_EMPNO' });
+    const have = (await q(`SELECT emp_no FROM employees WHERE emp_no = ANY($1)`, [[away, cover]])).rows.map(e => e.emp_no);
+    if (!have.includes(away)) return res.status(404).json({ error: `No employee with code ${away}` });
+    if (!have.includes(cover)) return res.status(404).json({ error: `No employee with code ${cover}` });
+    m[away] = cover;
+  } else if (clr) { delete m[clr]; }
+  if (set || clr) await q(`INSERT INTO app_settings(key,value) VALUES('ticket_handler_cover',$1) ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value`, [JSON.stringify(m)]);
+  const nos = [...new Set([...Object.keys(m), ...Object.values(m)])];
+  const names = {}; if (nos.length) for (const e of (await q(`SELECT emp_no,name FROM employees WHERE emp_no = ANY($1)`, [nos])).rows) names[e.emp_no] = e.name;
+  res.json({ ok: true, coverage: Object.entries(m).map(([away, cover]) => ({ away_emp: away, away_name: names[away] || null, cover_emp: cover, cover_name: names[cover] || null })) });
 });
 
 // ---- list (mine | assigned | all-for-admin) ----
