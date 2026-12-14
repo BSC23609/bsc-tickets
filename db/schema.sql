@@ -721,3 +721,10 @@ UPDATE work_approvals SET status='approved',
        pdf_token = COALESCE(pdf_token, md5(random()::text || id::text || clock_timestamp()::text)),
        updated_at = now()
  WHERE status = 'pending_authorize';
+
+-- Dec 2026: temporary handler coverage — tickets for Nagasubramanian (BSC/136) and Mohan (TECH)
+-- are covered by Bakthavachalam (BSC/006) until cleared via the admin /cover endpoint. Seed once;
+-- DO NOTHING so any later admin change (set/clear) is preserved across deploys.
+INSERT INTO app_settings(key, value)
+VALUES ('ticket_handler_cover', '{"BSC/136":"BSC/006","TECH":"BSC/006"}')
+ON CONFLICT (key) DO NOTHING;
