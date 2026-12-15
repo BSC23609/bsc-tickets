@@ -302,6 +302,34 @@ router.post('/force-close-resolved', async (req, res) => {
   res.json({ ok: true, closed: n });
 });
 
+// ---- admin: bulk reopen all tickets closed on a given IST day ----
+//   POST /api/tickets/reopen-closed-on {date}   ( ?dry=1 previews the count )
+router.post('/reopen-closed-on', async (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Admin only' });
+  const date = String((req.body && req.body.date) || req.query.date || '').trim();
+  const dry = req.query.dry === '1' || (req.body && req.body.dry === true);
+  const rows = (await q(
+    `SELECT id FROM tickets
+      WHERE status='closed' AND closed_at IS NOT NULL
+        AND (closed_at AT TIME ZONE 'Asia/Kolkata')::date
+            = COALESCE($1::date, (now() AT TIME ZONE 'Asia/Kolkata')::date - 1)
+      ORDER BY id`, [date || null])).rows;
+  if (dry) return res.json({ dry: true, count: rows.length });
+  let n = 0;
+  for (const r of rows) {
+    const upd = await q(
+      `UPDATE tickets SET status='reopened', closed_at=NULL, resolved_at=NULL, confirm_token=NULL,
+              escalation_level=0, escalated_l2_at=NULL, escalated_l3_at=NULL, last_reminder_at=NULL
+        WHERE id=$1 AND status='closed'`, [r.id]);
+    if (upd.rowCount) {
+      await q(`INSERT INTO ticket_events(ticket_id,event,by_emp_id,note) VALUES($1,'reopened',$2,$3)`,
+        [r.id, req.user.id, 'Reopened by admin (bulk)']);
+      n++;
+    }
+  }
+  res.json({ ok: true, reopened: n });
+});
+
 // ---- list (mine | assigned | all-for-admin) ----
 router.get('/', async (req, res) => {
   const scope = req.query.scope || 'mine';

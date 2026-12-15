@@ -505,6 +505,7 @@
         <input type="date" id="clDate" class="inp" style="max-width:180px" onchange="loadClosed()">
         <button onclick="loadClosed()" class="btn-ghost text-sm">↻ Refresh</button>
         <button onclick="forceCloseResolved()" class="btn-ghost text-sm" style="color:#854d0e">✓ Force-close resolved (this day)</button>
+        <button onclick="reopenClosed()" class="btn-ghost text-sm" style="color:#1d4ed8">↩ Reopen closed (this day)</button>
         <span id="clCount" class="text-sm" style="color:#64748b"></span>
       </div>
       <div class="overflow-x-auto">
@@ -896,6 +897,18 @@
       try {
         const r = await api('/tickets/force-close-resolved', { method: 'POST', body: { date } });
         toast(r.closed + ' ticket(s) closed', 'success');
+        loadClosed();
+      } catch (e) { toast(e.message, 'error'); }
+    }
+    async function reopenClosed() {
+      const date = document.getElementById('clDate').value;
+      if (!date) { toast('Pick a date first', 'error'); return; }
+      let pre; try { pre = await api('/tickets/reopen-closed-on?dry=1', { method: 'POST', body: { date } }); } catch (e) { toast(e.message, 'error'); return; }
+      if (!pre.count) { toast('No closed tickets on ' + date, 'info'); return; }
+      if (!confirm('Reopen all ' + pre.count + ' ticket(s) closed on ' + date + '? They go back to the handlers and reminders resume.')) return;
+      try {
+        const r = await api('/tickets/reopen-closed-on', { method: 'POST', body: { date } });
+        toast(r.reopened + ' ticket(s) reopened', 'success');
         loadClosed();
       } catch (e) { toast(e.message, 'error'); }
     }
