@@ -249,6 +249,27 @@ router.get('/bulk-close-itsap', async (req, res) => {
   res.json({ ok: true, closed: n, tickets: rows.map(r => r.ref_no) });
 });
 
+// ---- admin read-only: tickets closed on a given IST day (default: yesterday) ----
+//   GET /api/tickets/closed-on                 → yesterday's closures
+//   GET /api/tickets/closed-on?date=2026-12-14 → that day's closures
+router.get('/closed-on', async (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Admin only' });
+  const date = String(req.query.date || '').trim();
+  const rows = (await q(
+    `SELECT t.ref_no, t.subject, c.name AS category, t.status,
+            to_char(t.closed_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI') AS closed_ist,
+            t.resolution_note, e.name AS handler,
+            (SELECT e2.name FROM ticket_events ev LEFT JOIN employees e2 ON e2.id = ev.by_emp_id
+               WHERE ev.ticket_id = t.id AND ev.event = 'closed' ORDER BY ev.id DESC LIMIT 1) AS closed_by
+       FROM tickets t JOIN categories c ON c.id = t.category_id
+       LEFT JOIN employees e ON e.id = t.l1_emp_id
+      WHERE t.closed_at IS NOT NULL
+        AND (t.closed_at AT TIME ZONE 'Asia/Kolkata')::date
+            = COALESCE($1::date, (now() AT TIME ZONE 'Asia/Kolkata')::date - 1)
+      ORDER BY t.closed_at`, [date || null])).rows;
+  res.json({ date: date || 'yesterday (IST)', count: rows.length, tickets: rows });
+});
+
 // ---- list (mine | assigned | all-for-admin) ----
 router.get('/', async (req, res) => {
   const scope = req.query.scope || 'mine';
