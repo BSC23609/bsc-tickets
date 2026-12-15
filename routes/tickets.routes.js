@@ -220,6 +220,35 @@ router.get('/cover', async (req, res) => {
   res.json({ ok: true, coverage: Object.entries(m).map(([away, cover]) => ({ away_emp: away, away_name: names[away] || null, cover_emp: cover, cover_name: names[cover] || null })) });
 });
 
+// ---- admin one-off: bulk-close open SAP / IT tickets (temporary-cover cleanup) ----
+//   GET /api/tickets/bulk-close-itsap?dry=1                        → preview the list
+//   GET /api/tickets/bulk-close-itsap?except=TKT/BSC/261208/002    → close them (keep that ref)
+router.get('/bulk-close-itsap', async (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Admin only' });
+  const except = String(req.query.except || '').trim();
+  const dry = req.query.dry === '1' || req.query.dry === 'true';
+  const rows = (await q(
+    `SELECT t.id, t.ref_no, t.subject, t.status, c.name AS category,
+            e.name AS handler
+       FROM tickets t JOIN categories c ON c.id = t.category_id
+       LEFT JOIN employees e ON e.id = t.l1_emp_id
+      WHERE t.status IN ('open','in_progress','reopened','resolved')
+        AND (c.name ILIKE 'IT%' OR c.name ILIKE 'SAP%')
+        AND ($1 = '' OR t.ref_no <> $1)
+      ORDER BY t.id`, [except])).rows;
+  if (dry) return res.json({ dry: true, count: rows.length, tickets: rows });
+  let n = 0;
+  for (const r of rows) {
+    await q(`UPDATE tickets SET status='closed', resolved_at=COALESCE(resolved_at, now()), closed_at=now(),
+             resolution_note=COALESCE(resolution_note, $2) WHERE id=$1`,
+      [r.id, 'Closed in bulk — IT/SAP handover during temporary cover.']);
+    await q(`INSERT INTO ticket_events(ticket_id,event,by_emp_id,note) VALUES($1,'closed',$2,$3)`,
+      [r.id, req.user.id, 'Bulk close — IT/SAP cover cleanup']);
+    n++;
+  }
+  res.json({ ok: true, closed: n, tickets: rows.map(r => r.ref_no) });
+});
+
 // ---- list (mine | assigned | all-for-admin) ----
 router.get('/', async (req, res) => {
   const scope = req.query.scope || 'mine';
