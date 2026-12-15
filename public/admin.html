@@ -47,6 +47,7 @@
       <button data-tab="trips" data-active="false" class="tabBtn tab">Conveyance trips</button>
       <button data-tab="gate" data-active="false" class="tabBtn tab">Gate monitor</button>
       <button data-tab="exp" data-active="false" class="tabBtn tab">Expense policy</button>
+      <button data-tab="closed" data-active="false" class="tabBtn tab">Closed log</button>
     </div>
 
     <!-- DASHBOARD -->
@@ -498,6 +499,24 @@
     </section>
 
     <!-- CONVEYANCE TRIPS (admin override) -->
+    <section id="tab-closed" class="hidden">
+      <div class="flex items-center gap-3 mb-3 flex-wrap">
+        <h2 class="font-semibold">Closed tickets</h2>
+        <input type="date" id="clDate" class="inp" style="max-width:180px" onchange="loadClosed()">
+        <button onclick="loadClosed()" class="btn-ghost text-sm">↻ Refresh</button>
+        <span id="clCount" class="text-sm" style="color:#64748b"></span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm">
+          <thead><tr style="text-align:left;color:#64748b">
+            <th class="py-1 pr-3">Ref</th><th class="py-1 pr-3">Subject</th><th class="py-1 pr-3">Category</th>
+            <th class="py-1 pr-3">Closed (IST)</th><th class="py-1 pr-3">Closed by</th><th class="py-1 pr-3">Note</th>
+          </tr></thead>
+          <tbody id="clBody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <section id="tab-trips" class="hidden">
       <div class="card p-5">
         <div class="flex items-center justify-between gap-3 flex-wrap">
@@ -858,10 +877,40 @@
       catch (e) { toast(e.message, 'error'); }
     }
 
+    function openClosedTab() {
+      const el = document.getElementById('clDate');
+      if (!el.value) {                                   // default to yesterday (IST)
+        const now = new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+        now.setDate(now.getDate() - 1);
+        el.value = now.toISOString().slice(0, 10);
+      }
+      loadClosed();
+    }
+    async function loadClosed() {
+      const date = document.getElementById('clDate').value;
+      const body = document.getElementById('clBody');
+      body.innerHTML = '<tr><td colspan="6" class="py-3" style="color:#64748b">Loading…</td></tr>';
+      let d;
+      try { d = await api('/tickets/closed-on' + (date ? '?date=' + date : '')); }
+      catch (e) { body.innerHTML = '<tr><td colspan="6" class="py-3" style="color:#b91c1c">' + (e.message || 'Error') + '</td></tr>'; return; }
+      document.getElementById('clCount').textContent = d.count + (d.count === 1 ? ' ticket' : ' tickets');
+      if (!d.tickets.length) { body.innerHTML = '<tr><td colspan="6" class="py-3" style="color:#64748b">No tickets closed on this day.</td></tr>'; return; }
+      const esc = (s) => String(s == null ? '' : s).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+      body.innerHTML = d.tickets.map(t => `<tr style="border-top:1px solid #e5e7eb">
+        <td class="py-1 pr-3 whitespace-nowrap">${esc(t.ref_no)}</td>
+        <td class="py-1 pr-3">${esc(t.subject)}</td>
+        <td class="py-1 pr-3 whitespace-nowrap">${esc(t.category)}</td>
+        <td class="py-1 pr-3 whitespace-nowrap">${esc(t.closed_ist)}</td>
+        <td class="py-1 pr-3 whitespace-nowrap">${esc(t.closed_by || '—')}</td>
+        <td class="py-1 pr-3" style="color:#64748b">${esc(t.resolution_note || '')}</td>
+      </tr>`).join('');
+    }
+
     function switchTab(tab) {
       document.querySelectorAll('.tabBtn').forEach(b =>
         b.setAttribute('data-active', b.dataset.tab === tab));
-      ['dash','health','emp','cat','loc','ogappr','trips','gate','exp'].forEach(t => document.getElementById('tab-'+t).classList.toggle('hidden', t !== tab));
+      ['dash','health','emp','cat','loc','ogappr','trips','gate','exp','closed'].forEach(t => document.getElementById('tab-'+t).classList.toggle('hidden', t !== tab));
+      if (tab === 'closed') openClosedTab();
       if (tab === 'trips') loadAdminTrips();
       if (tab === 'health') loadHealth();
       if (tab === 'gate') openGateTab();
