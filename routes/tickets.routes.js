@@ -276,6 +276,32 @@ router.get('/closed-on', async (req, res) => {
     resolved: rows.filter(r => r.status === 'resolved').length, tickets: rows });
 });
 
+// ---- admin: bulk force-close all 'resolved' tickets from a given IST day (skip requester confirm) ----
+//   POST /api/tickets/force-close-resolved           → yesterday (IST)
+//   POST /api/tickets/force-close-resolved {date}     → that day;  ?dry=1 previews the count
+router.post('/force-close-resolved', async (req, res) => {
+  if (!req.user.is_admin) return res.status(403).json({ error: 'Admin only' });
+  const date = String((req.body && req.body.date) || req.query.date || '').trim();
+  const dry = req.query.dry === '1' || (req.body && req.body.dry === true);
+  const rows = (await q(
+    `SELECT id, ref_no FROM tickets
+      WHERE status='resolved' AND resolved_at IS NOT NULL
+        AND (resolved_at AT TIME ZONE 'Asia/Kolkata')::date
+            = COALESCE($1::date, (now() AT TIME ZONE 'Asia/Kolkata')::date - 1)
+      ORDER BY id`, [date || null])).rows;
+  if (dry) return res.json({ dry: true, count: rows.length });
+  let n = 0;
+  for (const r of rows) {
+    const upd = await q(`UPDATE tickets SET status='closed', closed_at=now() WHERE id=$1 AND status='resolved'`, [r.id]);
+    if (upd.rowCount) {
+      await q(`INSERT INTO ticket_events(ticket_id,event,by_emp_id,note) VALUES($1,'confirmed_closed',$2,$3)`,
+        [r.id, req.user.id, 'Force-closed by admin (bulk)']);
+      n++;
+    }
+  }
+  res.json({ ok: true, closed: n });
+});
+
 // ---- list (mine | assigned | all-for-admin) ----
 router.get('/', async (req, res) => {
   const scope = req.query.scope || 'mine';
