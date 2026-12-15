@@ -510,7 +510,7 @@
         <table class="w-full text-sm">
           <thead><tr style="text-align:left;color:#64748b">
             <th class="py-1 pr-3">Ref</th><th class="py-1 pr-3">Subject</th><th class="py-1 pr-3">Category</th>
-            <th class="py-1 pr-3">Closed (IST)</th><th class="py-1 pr-3">Closed by</th><th class="py-1 pr-3">Note</th>
+            <th class="py-1 pr-3">Status</th><th class="py-1 pr-3">When (IST)</th><th class="py-1 pr-3">By</th><th class="py-1 pr-3">Note</th>
           </tr></thead>
           <tbody id="clBody"></tbody>
         </table>
@@ -893,13 +893,18 @@
       let d;
       try { d = await api('/tickets/closed-on' + (date ? '?date=' + date : '')); }
       catch (e) { body.innerHTML = '<tr><td colspan="6" class="py-3" style="color:#b91c1c">' + (e.message || 'Error') + '</td></tr>'; return; }
-      document.getElementById('clCount').textContent = d.count + (d.count === 1 ? ' ticket' : ' tickets');
-      if (!d.tickets.length) { body.innerHTML = '<tr><td colspan="6" class="py-3" style="color:#64748b">No tickets closed on this day.</td></tr>'; return; }
+      document.getElementById('clCount').textContent =
+        d.count + (d.count === 1 ? ' ticket' : ' tickets') + ' — ' + (d.closed || 0) + ' closed, ' + (d.resolved || 0) + ' resolved (awaiting confirm)';
+      if (!d.tickets.length) { body.innerHTML = '<tr><td colspan="7" class="py-3" style="color:#64748b">Nothing closed or resolved on this day.</td></tr>'; return; }
       const esc = (s) => String(s == null ? '' : s).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+      const badge = (st) => st === 'closed'
+        ? '<span style="background:#dcfce7;color:#166534;padding:1px 7px;border-radius:9px;font-size:12px">Closed</span>'
+        : '<span style="background:#fef9c3;color:#854d0e;padding:1px 7px;border-radius:9px;font-size:12px">Resolved</span>';
       body.innerHTML = d.tickets.map(t => `<tr style="border-top:1px solid #e5e7eb">
         <td class="py-1 pr-3 whitespace-nowrap">${esc(t.ref_no)}</td>
         <td class="py-1 pr-3">${esc(t.subject)}</td>
         <td class="py-1 pr-3 whitespace-nowrap">${esc(t.category)}</td>
+        <td class="py-1 pr-3 whitespace-nowrap">${badge(t.status)}</td>
         <td class="py-1 pr-3 whitespace-nowrap">${esc(t.closed_ist)}</td>
         <td class="py-1 pr-3 whitespace-nowrap">${esc(t.closed_by || '—')}</td>
         <td class="py-1 pr-3" style="color:#64748b">${esc(t.resolution_note || '')}</td>

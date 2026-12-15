@@ -255,19 +255,25 @@ router.get('/bulk-close-itsap', async (req, res) => {
 router.get('/closed-on', async (req, res) => {
   if (!req.user.is_admin) return res.status(403).json({ error: 'Admin only' });
   const date = String(req.query.date || '').trim();
+  // "Closed" in this app means the requester confirmed; a handler's "done" first sits as 'resolved'.
+  // Show both so the day's full set is visible, keyed off whichever timestamp applies.
   const rows = (await q(
     `SELECT t.ref_no, t.subject, c.name AS category, t.status,
-            to_char(t.closed_at AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI') AS closed_ist,
+            to_char(COALESCE(t.closed_at, t.resolved_at) AT TIME ZONE 'Asia/Kolkata','YYYY-MM-DD HH24:MI') AS closed_ist,
             t.resolution_note, e.name AS handler,
             (SELECT e2.name FROM ticket_events ev LEFT JOIN employees e2 ON e2.id = ev.by_emp_id
-               WHERE ev.ticket_id = t.id AND ev.event = 'closed' ORDER BY ev.id DESC LIMIT 1) AS closed_by
+               WHERE ev.ticket_id = t.id AND ev.event IN ('closed','resolved','confirmed_closed')
+               ORDER BY ev.id DESC LIMIT 1) AS closed_by
        FROM tickets t JOIN categories c ON c.id = t.category_id
        LEFT JOIN employees e ON e.id = t.l1_emp_id
-      WHERE t.closed_at IS NOT NULL
-        AND (t.closed_at AT TIME ZONE 'Asia/Kolkata')::date
+      WHERE t.status IN ('closed','resolved')
+        AND COALESCE(t.closed_at, t.resolved_at) IS NOT NULL
+        AND (COALESCE(t.closed_at, t.resolved_at) AT TIME ZONE 'Asia/Kolkata')::date
             = COALESCE($1::date, (now() AT TIME ZONE 'Asia/Kolkata')::date - 1)
-      ORDER BY t.closed_at`, [date || null])).rows;
-  res.json({ date: date || 'yesterday (IST)', count: rows.length, tickets: rows });
+      ORDER BY COALESCE(t.closed_at, t.resolved_at)`, [date || null])).rows;
+  res.json({ date: date || 'yesterday (IST)', count: rows.length,
+    closed: rows.filter(r => r.status === 'closed').length,
+    resolved: rows.filter(r => r.status === 'resolved').length, tickets: rows });
 });
 
 // ---- list (mine | assigned | all-for-admin) ----
